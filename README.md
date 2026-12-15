@@ -2,38 +2,38 @@
 
 # TwitchAdBlocker
 
-**Der Stream läuft weiter, während Twitch Werbung schickt.**
+**The stream keeps playing while Twitch serves ads.**
 
-![Firefox](https://img.shields.io/badge/Firefox-Userscript-FF7139?logo=firefoxbrowser&logoColor=white)
-![JavaScript](https://img.shields.io/badge/JavaScript-ohne_Abhängigkeiten-F7DF1E?logo=javascript&logoColor=black)
-![Twitch](https://img.shields.io/badge/nur_für-twitch.tv-9146FF?logo=twitch&logoColor=white)
+![Firefox](https://img.shields.io/badge/Firefox-userscript-FF7139?logo=firefoxbrowser&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-no_dependencies-F7DF1E?logo=javascript&logoColor=black)
+![Twitch](https://img.shields.io/badge/only_for-twitch.tv-9146FF?logo=twitch&logoColor=white)
 
-[Worum es geht](#worum-es-geht) · [So funktioniert es](#so-funktioniert-es) · [Installation](#installation) · [Grenzen](#grenzen) · [Fehlersuche](#fehlersuche)
+[About](#about) · [How it works](#how-it-works) · [Installation](#installation) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting)
 
 </div>
 
 ---
 
-## Worum es geht
+## About
 
-Twitch baut Werbung direkt in den Videostream ein. Normale Adblocker können sie deshalb nicht einfach ausblenden. Viele Twitch-Skripte schneiden sie heraus, dann bleibt das Bild aber oft schwarz oder hängt, bis die Werbung vorbei ist.
+Twitch inserts ads directly into the video stream, so regular ad blockers can't simply hide them. Many Twitch scripts cut the ads out instead, but that often leaves you with a black or frozen picture until the ad break is over.
 
-Dieses Userscript setzt stattdessen das echte Live-Video an die Stelle der Werbung. Bild und Ton laufen weiter, beim Umschalten manchmal kurz in niedrigerer Auflösung.
+This userscript puts the real live video where the ads would be. Picture and sound keep going, sometimes at a lower resolution for a moment while it switches.
 
-| | Werbung herausschneiden | Dieses Skript |
+| | Cutting ads out | This script |
 |---|---|---|
-| **Während der Werbung** | schwarzes oder stehendes Bild | Live-Stream läuft weiter |
-| **Player neu laden** | oft nötig | nur im Notfall |
-| **Fremde Server (Proxys)** | keine | keine |
+| **During ads** | black or frozen picture | live stream keeps playing |
+| **Player reloads** | often needed | only as a last resort |
+| **Third-party servers (proxies)** | none | none |
 
-## So funktioniert es
+## How it works
 
-Ein Twitch-Stream besteht aus kurzen Videosegmenten von meist 2 Sekunden. Twitch nummeriert sie für den ganzen Kanal, und **dieselbe Nummer ist bei jedem Zuschauer dasselbe Video**. Fehlt ein Segment wegen Werbung, lässt es sich also aus einer zweiten Verbindung ersetzen.
+A Twitch stream is made of short video segments, usually 2 seconds long. Twitch numbers them across the whole channel, and **the same number is the same video for every viewer**. When an ad displaces a segment, it can therefore be filled in from a second connection.
 
 ```mermaid
 flowchart LR
-    A["Dein Stream<br/>101 · 102 · Werbung · Werbung · 105"] --> S{{"Skript"}}
-    B["Backup-Stream<br/>101 · 102 · 103 · 104 · 105"] --> S
+    A["Your stream<br/>101 · 102 · ad · ad · 105"] --> S{{"Script"}}
+    B["Backup stream<br/>101 · 102 · 103 · 104 · 105"] --> S
     S --> P["Player<br/>101 · 102 · 103 · 104 · 105"]
     style A fill:#3a1d1d,stroke:#e5484d,color:#fff
     style B fill:#1d2b3a,stroke:#4a9eff,color:#fff
@@ -41,69 +41,58 @@ flowchart LR
     style P fill:#1d3a26,stroke:#46a758,color:#fff
 ```
 
-1. **Mitlesen:** Das Skript liest die Segmentlisten (Playlists), die der Twitch-Player lädt.
-2. **Vorbereiten:** Beim Öffnen eines Kanals startet es zwei abgemeldete Backup-Verbindungen.
-3. **Einsetzen:** Beginnt Werbung, ersetzt es die Werbesegmente durch die echten Segmente mit derselben Nummer.
-4. **Ausweichen:** Hat ein Backup selbst Werbung, probiert es andere Verbindungsarten und öffnet frische.
-5. **Zurückkehren:** Nach der Werbung läuft wieder dein eigener Stream.
+1. **Read:** The script reads the segment lists (playlists) that the Twitch player loads.
+2. **Prepare:** When you open a channel, it starts two signed-out backup connections.
+3. **Replace:** When ads begin, it swaps the ad segments for the real segments with the same numbers.
+4. **Fall back:** If a backup has ads too, it tries other connection types and opens fresh ones.
+5. **Return:** After the ads, you are back on your own stream.
 
-Solange Twitch Werbung schickt, steht oben links im Player **„Werbung blockiert“**. Das können auch mal ein paar Minuten sein, obwohl du längst das normale Bild siehst.
+While Twitch is serving ads, the player shows **"Werbung blockiert"** (ads blocked) in the top left corner. It can stay there for a few minutes, even though you are already watching the normal stream.
 
 ## Installation
 
-1. [Violentmonkey](https://addons.mozilla.org/firefox/addon/violentmonkey/) in Firefox installieren.
-2. Andere Twitch-Blocker abschalten, auch alte vaft-Skripte und den uBlock-Filter `twitch-videoad`. uBlock Origin selbst kann bleiben.
-3. In Violentmonkey ein neues Skript anlegen, den Inhalt von [`twitch-adblock.user.js`](twitch-adblock.user.js) einfügen und speichern.
-4. Twitch neu laden. In der Konsole (<kbd>F12</kbd>) steht jetzt `[TAB] aktiv`.
+1. Install [Violentmonkey](https://addons.mozilla.org/firefox/addon/violentmonkey/) in Firefox.
+2. Turn off other Twitch ad blockers, including old vaft scripts and the uBlock filter `twitch-videoad`. uBlock Origin itself can stay on.
+3. Create a new script in Violentmonkey, paste the contents of [`twitch-adblock.user.js`](twitch-adblock.user.js) and save.
+4. Reload Twitch. The console (<kbd>F12</kbd>) now shows `[TAB] aktiv`.
 
-Für ein Update den Inhalt des Skripts in Violentmonkey ersetzen. Automatische Updates gibt es nicht.
+To update, replace the script's contents in Violentmonkey. There are no automatic updates.
 
-## Grenzen
+## Limitations
 
-- **Keine Garantie:** Haben alle Verbindungen Werbung, steht das Bild, und es erscheint „Warte auf werbefreien Stream …“.
-- **Höchstens 1080p:** Auf 1440p-Kanälen ist 1440p nicht auswählbar, weil die Backups das Videoformat H.264 brauchen.
-- **Nur Livestreams:** Werbung in Aufzeichnungen (VODs) und auf der mobilen Seite bleibt.
-- **Twitch ändert sich:** Das Skript kann jederzeit Anpassungen brauchen.
-- **Nutzungsbedingungen:** Adblocker verstoßen gegen die Regeln von Twitch. Nutzung auf eigenes Risiko.
+- **No guarantee:** If every connection has ads, the picture freezes and the player shows "Warte auf werbefreien Stream …" (waiting for an ad-free stream).
+- **1080p at most:** 1440p can't be selected on 1440p channels, because the backups need the H.264 video format.
+- **Live streams only:** Ads in recordings (VODs) and on the mobile site are not blocked.
+- **Twitch changes:** The script may need adjustments at any time.
 
-## Fehlersuche
+## Troubleshooting
 
-In der Konsole ausführen:
+On the Twitch tab, click the Violentmonkey icon and choose **Diagnose kopieren** ("copy diagnostics"). The report is now in your clipboard. `twitchAdblock.status()` in the console shows the same.
 
-```js
-twitchAdblock.status()
-```
+The report shows the state of every backup and the most recent events. The script's own messages are in German.
 
-Die Ausgabe zeigt den Zustand aller Backups und die letzten Ereignisse.
-
-| Problem | Lösung |
+| Problem | Solution |
 |---|---|
-| `[TAB] aktiv` fehlt | Prüfen, ob das Skript in Violentmonkey eingeschaltet ist, dann Twitch neu laden. |
-| „Ein anderer Twitch-Blocker läuft schon“ | Den anderen Blocker abschalten. |
-| `aktiv (ohne GM_xmlhttpRequest)` | Den Kopf des Skripts mit den `@grant`-Zeilen vollständig einfügen. |
-| Alle Backups zeigen dauerhaft `Werbung` | In `BACKUP_TYPES` andere Einträge probieren, zum Beispiel `embed/web`, `site/ps4` oder `thunderdome/web`. |
+| `[TAB] aktiv` is missing | Check that the script is enabled in Violentmonkey, then reload Twitch. |
+| `Ein anderer Twitch-Blocker läuft schon` | Another Twitch ad blocker is running. Turn it off. |
+| `aktiv (ohne GM_xmlhttpRequest)` | Paste the complete script header, including the `@grant` lines. |
+| All backups keep showing `Werbung` (ads) | Try other entries in `BACKUP_TYPES`, such as `embed/web`, `site/ps4` or `thunderdome/web`. |
 
 <details>
-<summary><b>Für Entwickler</b></summary>
+<summary><b>For developers</b></summary>
 
 <br>
 
-| Datei | Inhalt |
+| File | Contents |
 |---|---|
-| `twitch-adblock.user.js` | das komplette Skript |
-| `tests/test.html` | Tests mit simulierten Werbepausen, einfach in Firefox öffnen |
-| `tests/fixtures.js` | optionale eigene Playlist-Mitschnitte, nicht eingecheckt |
+| `twitch-adblock.user.js` | the complete script |
+| `tests/test.html` | tests with simulated ad breaks, just open it in Firefox |
+| `tests/fixtures.js` | optional playlist recordings of your own, not checked in |
 
-Aufbau des Skripts:
+Script structure:
 
-- `createCore`: Playlists lesen und zusammensetzen, ohne Netzwerkzugriff
-- `workerMain`: läuft im Video-Worker von Twitch, verwaltet die Backups
-- `pageMain`: Hinweis im Player, Neustart bei Hängern, separate Werbevideos ausblenden
+- `createCore`: reads and assembles playlists, without network access
+- `workerMain`: runs inside Twitch's video worker and manages the backups
+- `pageMain`: shows the player notice, recovers from freezes and hides separate ad videos
 
 </details>
-
-## Danke
-
-Die Technik baut auf [scamorza/TwitchAdBlock](https://github.com/scamorza/TwitchAdBlock) und [pixeltris/TwitchAdSolutions](https://github.com/pixeltris/TwitchAdSolutions) auf, beide unter MIT-Lizenz. Der Lizenztext steht im Kopf des Skripts.
-
-Dieses Projekt steht in keiner Verbindung zu Twitch.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Adblock (privat)
 // @namespace    private.twitch-adblock
-// @version      1.0.1
+// @version      1.0.2
 // @description  Ersetzt Werbesegmente im Twitch-Livestream nahtlos durch die echten Live-Segmente
 // @match        https://www.twitch.tv/*
 // @run-at       document-start
@@ -9,6 +9,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
 // @grant        unsafeWindow
+// @grant        GM_registerMenuCommand
+// @grant        GM_setClipboard
 // @connect      twitch.tv
 // @connect      ttvnw.net
 // ==/UserScript==
@@ -136,11 +138,15 @@ function createCore() {
                 pdt = Date.parse(line.slice(25)) || null;
             } else if (line.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) {
                 seq = parseInt(line.slice(28), 10);
+                disc = disc && prevLive;
                 if (isNaN(seq)) { seq = null; }
             } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
                 raw = parseInt(line.slice(22), 10) || 0;
                 out.mediaSeq = raw;
             } else if (line.startsWith('#EXT-X-TWITCH-PREFETCH:')) {
+                // Kurz vor einer Werbepause steht hinter einer Trennmarke schon das erste
+                // Werbesegment als Hinweis, ohne neue Live-Nummer.
+                if (disc) { seq = null; }
                 if (seq !== null) {
                     out.items.push({ seq, raw, url: line.slice(23), hint: true, map });
                     seq++;
@@ -857,12 +863,23 @@ function pageMain(createCoreFn, workerMainFn, bridgeName) {
         const live = onStatusChannel();
         if (!live || !watch.played || (status && status.hold) || (video.paused && !dead && pausedByUser()) || video.ended) { reset(); return; }
         const stuck = now - watch.since;
-        if (watch.step === 0 && stuck > 6000 && !dead) {
+        // Liegt kurz voraus schon Video im Puffer, fehlt nur ein Stück dazwischen: überspringen.
+        if (stuck > 1500 && !dead) {
+            for (let i = 0; i < video.buffered.length; i++) {
+                const start = video.buffered.start(i);
+                if (start > video.currentTime && start - video.currentTime < 15) {
+                    note('Lücke von ' + (start - video.currentTime).toFixed(1) + ' s im Puffer übersprungen');
+                    video.currentTime = start + 0.05;
+                    return;
+                }
+            }
+        }
+        if (watch.step === 0 && stuck > 3500 && !dead) {
             watch.step = 1;
             const { player } = getPlayer();
             note('Bild steht, versuche Pause/Play');
             if (player) { player.pause(); player.play(); }
-        } else if (stuck > 14000 && now - watch.reloadAt > 90000) {
+        } else if (stuck > 10000 && now - watch.reloadAt > 90000) {
             reset();
             reload('Bild steht weiter');
         }
@@ -898,13 +915,18 @@ function pageMain(createCoreFn, workerMainFn, bridgeName) {
         status() {
             const video = mainVideo();
             const text = JSON.stringify(Object.assign({}, status, {
-                video: video && { hoehe: video.videoHeight, pausiert: video.paused, readyState: video.readyState },
+                video: video && { hoehe: video.videoHeight, position: video.currentTime, puffer: Array.from({ length: video.buffered.length }, (_, i) => [video.buffered.start(i), video.buffered.end(i)]), pausiert: video.paused, readyState: video.readyState },
                 verlauf: history
             }), null, 2);
             console.log(text);
             return text;
         }
     };
+    if (bridgeName) {
+        document.addEventListener(bridgeName + '-diag', () => {
+            document.dispatchEvent(new CustomEvent(bridgeName + '-diag-res', { detail: window.twitchAdblock.status() }));
+        });
+    }
     log('aktiv' + (bridgeName ? '' : ' (ohne GM_xmlhttpRequest)'));
 }
 
@@ -950,6 +972,12 @@ function pageMain(createCoreFn, workerMainFn, bridgeName) {
                 ontimeout: () => answer(0, '')
             });
         });
+    }
+
+    // Diagnose ohne Konsole: Violentmonkey-Symbol anklicken, dann den Menüpunkt.
+    if (gm && typeof GM_registerMenuCommand === 'function' && typeof GM_setClipboard === 'function') {
+        document.addEventListener(bridgeName + '-diag-res', (event) => GM_setClipboard(event.detail));
+        GM_registerMenuCommand('Diagnose kopieren', () => document.dispatchEvent(new CustomEvent(bridgeName + '-diag')));
     }
 
     const script = document.createElement('script');

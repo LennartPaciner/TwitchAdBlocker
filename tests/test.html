@@ -29,9 +29,9 @@ function check(name, ok, info) {
 // ---- Modell von Twitch: 2-s-Segmente, 15 im Fenster ----
 const BASE = 1700000000000;
 // slots: Liste aus Live-Nummern oder 'AD'. media0: MEDIA-SEQUENCE des ersten Eintrags.
-function playlist(src, slots, media0, hints = 2) {
+function playlist(src, slots, media0, hints = 2, nextAd = null) {
     const out = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:5', '#EXT-X-MEDIA-SEQUENCE:' + media0];
-    if (slots.includes('AD')) { out.push('#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",DURATION=30'); }
+    if (slots.includes('AD') || (nextAd !== null && nextAd <= slots.at(-1) + hints)) { out.push('#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",DURATION=30'); }
     let prev = null;
     slots.forEach((s, i) => {
         if (s === 'AD') {
@@ -44,7 +44,11 @@ function playlist(src, slots, media0, hints = 2) {
         }
         prev = s;
     });
-    if (prev !== 'AD') { for (let h = 1; h <= hints; h++) { out.push(`#EXT-X-TWITCH-PREFETCH:https://${src}/live/${prev + h}.ts`); } }
+    if (prev !== 'AD') { for (let h = 1; h <= hints; h++) {
+        const ad = nextAd !== null && prev + h >= nextAd;
+        if (prev + h === nextAd) { out.push('#EXT-X-DISCONTINUITY'); }
+        out.push(`#EXT-X-TWITCH-PREFETCH:https://${src}/${ad ? 'ad' : 'live'}/${prev + h}.ts`);
+    } }
     return out.join('\n') + '\n';
 }
 function master(src, heights) {
@@ -99,6 +103,9 @@ async function play(scope, steps, onStep, pause = 60) {
         if (n < lastMedia) { r.back++; }
         lastMedia = n;
         if (lastTop !== null && n > lastTop + 1) { r.gaps++; }
+        for (const hint of text.split('\n').filter((l) => l.startsWith('#EXT-X-TWITCH-PREFETCH:'))) {
+            if ((await (await scope.fetch(hint.slice(23))).text()).includes('/ad/')) { r.ads++; }
+        }
         for (const url of text.split('\n').filter((l) => l.startsWith('https'))) {
             if (seen.has(n)) { if (seen.get(n) !== url) { r.changed++; } } else {
                 seen.set(n, url);
@@ -151,7 +158,7 @@ const smooth = (name, r) => {
     const midroll = (from, len) => () => {
         const slots = [], n = edge - from + 1;
         for (let s = 90; s <= edge; s++) { slots.push(s >= from && s < from + len ? 'AD' : s); }
-        return playlist('main', win(slots), 1000 + edge);
+        return playlist('main', win(slots), 1000 + edge, 2, edge < from ? from : null);
     };
     w = makeWorker({ main: midroll(124, 8), backup: clean });
     r = await play(w, 34, (i) => { edge = 120 + i; });
@@ -214,6 +221,12 @@ const smooth = (name, r) => {
         const bodies = r.texts.map((t) => core.parseMedia(t));
         check(name + ': ' + f.main.filter((t) => t.includes('stitched')).length + '/' + f.main.length + ' mit Werbung, Player bekommt keine', bodies.every((b) => !b.hasAds));
         check(name + ': nichts zurück, nichts ausgetauscht, keine Lücke', r.back === 0 && r.changed === 0 && r.gaps === 0 && r.empty === 0, [r.back, r.changed, r.gaps, r.empty]);
+    }
+
+    for (const f of window.MIDROLLS || []) {
+        const ads = f.text.slice(f.text.lastIndexOf('#EXT-X-DISCONTINUITY')).split('\n').filter((l) => l.startsWith('#EXT-X-TWITCH-PREFETCH:')).map((l) => l.slice(23));
+        const model = core.parseMedia(f.text);
+        check('Echter Werbebeginn ' + f.name + ': ' + ads.length + ' Werbe-Hinweis(e) erkannt', model.hasAds && !model.items.some((i) => i.seq !== null && ads.includes(i.url)));
     }
 
     // ---- Seite: der erzeugte Worker-Code muss laufen ----
