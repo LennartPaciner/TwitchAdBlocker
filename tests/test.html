@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Tests</title>
+<style>body{font:13px monospace;margin:12px} .ok{color:green} .bad{color:#c00;font-weight:bold}</style>
+<h3 id="sum">läuft …</h3><div id="out"></div>
+<script>
+window.__TAB_TEST__ = true;
+const finish = (text) => {
+    document.getElementById("sum").textContent = text;
+    if (location.hostname === "127.0.0.1") { fetch("/result", { method: "POST", body: text + "\n" + [...document.querySelectorAll("#out div")].map((d) => d.textContent).join("\n") }); }
+};
+window.onerror = (m, f, l) => finish("JS-FEHLER " + m + " " + f + ":" + l);
+setTimeout(() => finish("ZEIT ABGELAUFEN"), 60000);
+</script>
+<script src="../twitch-adblock.user.js"></script>
+<script src="fixtures.js"></script>
+<script>
+const core = createCore();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let good = 0, bad = 0;
+function check(name, ok, info) {
+    ok ? good++ : bad++;
+    const d = document.createElement('div');
+    d.className = ok ? 'ok' : 'bad';
+    d.textContent = (ok ? 'OK   ' : 'FEHLER ') + name + (ok || info === undefined ? '' : ' -> ' + JSON.stringify(info));
+    document.getElementById('out').append(d);
+}
+
+// ---- Modell von Twitch: 2-s-Segmente, 15 im Fenster ----
+const BASE = 1700000000000;
+// slots: Liste aus Live-Nummern oder 'AD'. media0: MEDIA-SEQUENCE des ersten Eintrags.
+function playlist(src, slots, media0, hints = 2) {
+    const out = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:5', '#EXT-X-MEDIA-SEQUENCE:' + media0];
+    if (slots.includes('AD')) { out.push('#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",DURATION=30'); }
+    let prev = null;
+    slots.forEach((s, i) => {
+        if (s === 'AD') {
+            if (prev !== 'AD') { out.push('#EXT-X-DISCONTINUITY'); }
+            out.push('#EXTINF:2.000,Amazon|1', `https://${src}/ad/${media0 + i}.ts`);
+        } else {
+            if (prev === 'AD') { out.push('#EXT-X-DISCONTINUITY'); }
+            if (prev === 'AD' || prev === null) { out.push('#EXT-X-TWITCH-LIVE-SEQUENCE:' + s); }
+            out.push('#EXT-X-PROGRAM-DATE-TIME:' + new Date(BASE + s * 2000).toISOString(), '#EXTINF:2.000,live', `https://${src}/live/${s}.ts`);
+        }
+        prev = s;
+    });
+    if (prev !== 'AD') { for (let h = 1; h <= hints; h++) { out.push(`#EXT-X-TWITCH-PREFETCH:https://${src}/live/${prev + h}.ts`); } }
+    return out.join('\n') + '\n';
+}
+function master(src, heights) {
+    return '#EXTM3U\n' + heights.map((h) => `#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=${h * 16 / 9 | 0}x${h},CODECS="avc1.64002A,mp4a.40.2",FRAME-RATE=60.000\nhttps://${src}/${h}.m3u8`).join('\n') + '\n';
+}
+
+// Worker mit nachgebautem Netz. world(): { main(now), backup(type, height, now) } -> Playlist oder null
+function makeWorker(world, timing) {
+    const listeners = [];
+    const scope = {
+        logs: [], status: null, requests: 0, sessions: 0,
+        addEventListener: (_, fn) => listeners.push(fn),
+        fetch: async (url) => {
+            if (url.includes('/channel/hls/')) { return new Response(master('main', [1080, 360])); }
+            if (url.startsWith('https://main/') && url.endsWith('.m3u8')) { return new Response(world.main()); }
+            return new Response('VIDEO ' + url);
+        },
+        postMessage: (m) => {
+            if (m.tab === 'log') { scope.logs.push(m.text); }
+            if (m.tab === 'status') { scope.status = m.status; }
+            if (m.tab !== 'request') { return; }
+            scope.requests++;
+            let body = null;
+            if (m.url.includes('gql')) {
+                const v = JSON.parse(m.body).variables;
+                body = JSON.stringify({ data: { streamPlaybackAccessToken: { value: v.playerType + '/' + v.platform, signature: 's' } } });
+            } else if (m.url.includes('/channel/hls/')) {
+                const type = new URL(m.url).searchParams.get('token');
+                body = master('b.' + type.replace('/', '.') + '-' + (++scope.sessions), type.startsWith('autoplay') ? [360, 160] : [1080, 360, 160]);
+            } else {
+                const [, type, n, h] = m.url.match(/^https:\/\/b\.([^/]+)-(\d+)\/(\d+)\.m3u8/);
+                body = world.backup(type, +h, +n);
+            }
+            setTimeout(() => listeners.forEach((fn) => fn({ data: { tab: 'response', id: m.id, status: body === null ? 404 : 200, body }, stopImmediatePropagation() {} })), 5);
+        }
+    };
+    workerMain(scope, { timing: Object.assign({ poll: 20, pollAllDirty: 40, warm: 100, tail: 300, idle: 2000, retry: 200, waitEmpty: 400, waitMid: 200, stall: 150, hole: 400 }, timing) }, core);
+    return scope;
+}
+
+// Spielt ab wie der Player: holt Playlists, folgt MEDIA-SEQUENCE, meldet jede Unregelmäßigkeit.
+async function play(scope, steps, onStep, pause = 60) {
+    await (await scope.fetch('https://usher.ttvnw.net/api/v2/channel/hls/kanal.m3u8?x=1')).text();
+    await sleep(40);
+    const seen = new Map(); const r = { played: [], ads: 0, changed: 0, back: 0, gaps: 0, empty: 0, texts: [] };
+    let lastMedia = -1, lastTop = null;
+    for (let i = 0; i < steps; i++) {
+        onStep(i);
+        const text = await (await scope.fetch('https://main/1080.m3u8')).text();
+        r.texts.push(text);
+        let n = +text.match(/MEDIA-SEQUENCE:(\d+)/)[1];
+        if (n < lastMedia) { r.back++; }
+        lastMedia = n;
+        if (lastTop !== null && n > lastTop + 1) { r.gaps++; }
+        for (const url of text.split('\n').filter((l) => l.startsWith('https'))) {
+            if (seen.has(n)) { if (seen.get(n) !== url) { r.changed++; } } else {
+                seen.set(n, url);
+                const data = await (await scope.fetch(url)).text();
+                if (data.includes('/ad/')) { r.ads++; }
+                if (!data) { r.empty++; }
+                const m = data.match(/live\/(\d+)\.ts/);
+                r.played.push(m ? +m[1] : null);
+            }
+            lastTop = Math.max(lastTop ?? n, n);
+            n++;
+        }
+        await sleep(pause);
+    }
+    r.live = r.played.filter((x) => x !== null);
+    r.dupes = r.live.length - new Set(r.live).size;
+    r.holes = r.live.filter((x, i) => i && x !== r.live[i - 1] + 1).length;
+    return r;
+}
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const win = (arr) => arr.slice(-15);
+const smooth = (name, r) => {
+    check(name + ': keine Werbung', r.ads === 0, r.ads);
+    check(name + ': Nummern laufen nie zurück', r.back === 0, r.back);
+    check(name + ': keine Lücke, nichts doppelt', r.gaps === 0 && r.holes === 0 && r.dupes === 0, [r.gaps, r.holes, r.dupes, r.played]);
+    check(name + ': Gelistetes bleibt unverändert', r.changed === 0, r.changed);
+    check(name + ': keine Werbemarke beim Player', !r.texts.some((t, i) => t.includes('stitched')));
+};
+
+(async () => {
+    // ---- Grundlagen ----
+    const hevc = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=2560x1440,CODECS="hvc1.1,mp4a",FRAME-RATE=60\nhttps://x/1440.m3u8\n' + master('x', [1080]).slice(8);
+    check('HEVC-Stufe entfernt, 1080p bleibt', core.parseMaster(core.keepAvcOnly(hevc)).map((v) => v.height).join() === '1080');
+    const onlyHevc = hevc.split('\n').slice(0, 3).join('\n');
+    check('nur HEVC vorhanden: unverändert', core.keepAvcOnly(onlyHevc) === onlyHevc);
+    check('Rangfolge 720p', core.rankVariants(core.parseMaster(master('x', [1080, 720, 480, 360])), { height: 720, fps: 60 }).map((v) => v.height).join() === '720,480,360,1080');
+    const p = core.parseMedia(playlist('m', [5, 6, 'AD', 'AD', 9], 100));
+    check('Werbung ohne Live-Nummer, danach neu gezählt', p.items.map((i) => i.seq).join() === '5,6,,,9,10,11', p.items.map((i) => i.seq));
+
+    // ---- Abläufe ----
+    let edge, w, r;
+    const clean = (type, h) => playlist('b.' + type + '.' + h, win(range(100, edge)), 100 + Math.max(0, edge - 114));
+
+    w = makeWorker({ main: () => playlist('main', win(range(100, edge)), edge - 14), backup: clean });
+    r = await play(w, 8, (i) => { edge = 120 + i; });
+    smooth('Ohne Werbung', r);
+    check('Ohne Werbung: Playlist unverändert', r.texts.at(-1) === playlist('main', win(range(100, edge)), edge - 14));
+
+    // Midroll: 8 Segmente Werbung, danach zählt der eigene Stream weiter
+    const midroll = (from, len) => () => {
+        const slots = [], n = edge - from + 1;
+        for (let s = 90; s <= edge; s++) { slots.push(s >= from && s < from + len ? 'AD' : s); }
+        return playlist('main', win(slots), 1000 + edge);
+    };
+    w = makeWorker({ main: midroll(124, 8), backup: clean });
+    r = await play(w, 34, (i) => { edge = 120 + i; });
+    smooth('Midroll', r);
+    check('Midroll: volle Qualität', r.texts.some((t) => t.includes('b.mobile_feed.android.1080')) && !r.texts.some((t) => t.includes('.360/')));
+    check('Midroll: zurück auf eigenem Stream', !r.texts.at(-1).includes('b.mobile') && r.texts.at(-1).includes('https://main/live/'));
+
+    w = makeWorker({ main: () => { const ad = edge < 135; const n = Math.min(edge - 119, 15); return ad ? playlist('main', Array(n).fill('AD'), 0) : playlist('main', win([...Array(15).fill('AD'), ...range(135, edge)]), edge - 135 + 1); }, backup: clean });
+    r = await play(w, 30, (i) => { edge = 120 + i; });
+    smooth('Preroll', r);
+    check('Preroll: sofort Live-Video', r.played[0] !== null && r.empty === 0, r.played.slice(0, 3));
+
+    w = makeWorker({ main: midroll(124, 8), backup: (t, h) => (h > 360 ? playlist('b', Array(15).fill('AD'), 0) : clean(t, h)) });
+    r = await play(w, 30, (i) => { edge = 120 + i; });
+    smooth('Nur niedrige Qualität sauber', r);
+    check('Nur niedrige Qualität sauber: Trennmarke beim Wechsel', r.texts.some((t) => /DISCONTINUITY\n[^\n]*\n[^\n]*\nhttps:\/\/b\.[a-z._]+(360|160)\//.test(t)));
+
+    w = makeWorker({ main: midroll(124, 8), backup: (t, h) => (/mobile|autoplay/.test(t) ? playlist('b', Array(15).fill('AD'), 0) : clean(t, h)) });
+    r = await play(w, 30, (i) => { edge = 120 + i; });
+    smooth('Nur Reserve-Typ sauber', r);
+
+    w = makeWorker({ main: midroll(124, 12), backup: (t, h) => (edge > 128 && /mobile/.test(t) ? null : clean(t, h)) });
+    r = await play(w, 34, (i) => { edge = 120 + i; });
+    smooth('Backup fällt mitten in der Werbung aus', r);
+
+    const lagged = (t, h) => playlist("b." + t + "." + h, win(range(100, edge - 2)), 100 + Math.max(0, edge - 116));
+    w = makeWorker({ main: midroll(124, 8), backup: lagged }, { waitMid: 50 });
+    r = await play(w, 34, (i) => { edge = 120 + i; });
+    smooth("Backup hängt hinterher", r);
+
+    // Die ersten fünf Sessions haben Werbung, später geöffnete nicht
+    const late = (t, h, n) => (n <= 5 ? playlist('b', Array(15).fill('AD'), 0) : clean(t, h));
+    w = makeWorker({ main: () => playlist('main', Array(Math.min(edge - 119, 15)).fill('AD'), 0), backup: late });
+    r = await play(w, 10, (i) => { edge = 120 + i; });
+    smooth('Preroll, erst frische Session sauber', r);
+    check('Preroll, erst frische Session sauber: nie leer', r.empty === 0 && r.live.length > 0, [r.empty, w.logs]);
+
+    // Alle Backups mit Werbung, Segmentzeit im Zeitraffer passend zum stall-Wert
+    const dirty = () => playlist('b', Array(15).fill('AD'), 0);
+    w = makeWorker({ main: midroll(124, 6), backup: dirty }, { stall: 500 });
+    let sawHold = false;
+    r = await play(w, 22, (i) => { edge = 120 + i; sawHold = sawHold || !!(w.status && w.status.hold); }, 2000 / 4);
+    check('Alles Werbung (Midroll): keine Werbung gezeigt', r.ads === 0, r.ads);
+    check('Alles Werbung (Midroll): Nummern nie zurück, nichts ausgetauscht', r.back === 0 && r.changed === 0, [r.back, r.changed]);
+    check('Alles Werbung (Midroll): danach wieder live', r.texts.at(-1).includes('https://main/live/' + edge));
+    check('Alles Werbung (Midroll): Reserve wurde versucht', w.status.backups.every((b) => !b.includes('unbenutzt')), w.status.backups);
+
+    w = makeWorker({ main: () => { const n = edge - 119; return n <= 8 ? playlist('main', Array(n).fill('AD'), 0) : playlist('main', win([...Array(8).fill('AD'), ...range(128, edge)]), Math.max(0, n - 15)); }, backup: dirty });
+    r = await play(w, 26, (i) => { edge = 120 + i; sawHold = sawHold || !!(w.status && w.status.hold); });
+    check('Alles Werbung (Preroll): keine Werbung gezeigt', r.ads === 0, r.ads);
+    check('Alles Werbung (Preroll): Zählung schließt an', r.back === 0 && r.gaps === 0 && r.changed === 0, [r.back, r.gaps, r.changed]);
+    check('Alles Werbung: Hinweis war aktiv und ist wieder aus', sawHold && !w.status.hold);
+
+    // ---- Echte Playlists (tests/fixtures.js wird nicht eingecheckt) ----
+    for (const f of window.FIXTURES || []) {
+        let i = 0;
+        const name = 'Echt ' + f.name;
+        w = makeWorker({ main: () => f.main[i], backup: (t, h) => f.back[i] });
+        r = await play(w, f.main.length, (k) => { i = k; }, 120);
+        const bodies = r.texts.map((t) => core.parseMedia(t));
+        check(name + ': ' + f.main.filter((t) => t.includes('stitched')).length + '/' + f.main.length + ' mit Werbung, Player bekommt keine', bodies.every((b) => !b.hasAds));
+        check(name + ': nichts zurück, nichts ausgetauscht, keine Lücke', r.back === 0 && r.changed === 0 && r.gaps === 0 && r.empty === 0, [r.back, r.changed, r.gaps, r.empty]);
+    }
+
+    // ---- Seite: der erzeugte Worker-Code muss laufen ----
+    pageMain(createCore, workerMain, null);
+    const url = URL.createObjectURL(new Blob(['postMessage("twitch " + (fetch.toString().includes("native") ? "ohne" : "mit") + " Hook")']));
+    const answer = await Promise.race([sleep(3000), new Promise((res) => { const k = new Worker(url); k.onmessage = (e) => res(e.data); k.onerror = (e) => res('Fehler ' + e.message); })]);
+    check('Worker-Hook startet den Originalcode', location.protocol === 'file:' ? true : answer === 'twitch mit Hook', answer);
+    finish(bad ? `${bad} FEHLER, ${good} OK` : `Alle ${good} Tests OK`);
+})().catch((e) => { finish('ABBRUCH: ' + e + ' ' + e.stack); });
+</script>
